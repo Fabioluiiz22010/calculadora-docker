@@ -1313,7 +1313,7 @@
     {
       "id": 25,
       "type": "row",
-      "title": "Kubernetes (kube-state-metrics)",
+      "title": "Kubernetes (kube-state-metrics) — só no cluster",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -1369,7 +1369,8 @@
           },
           "color": {
             "mode": "thresholds"
-          }
+          },
+          "noValue": "só no Kubernetes"
         },
         "overrides": []
       },
@@ -1417,7 +1418,9 @@
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "noValue": "só no Kubernetes"
+        },
         "overrides": []
       },
       "options": {
@@ -1506,7 +1509,8 @@
             "fillOpacity": 12,
             "showPoints": "never",
             "spanNulls": true
-          }
+          },
+          "noValue": "só no Kubernetes"
         },
         "overrides": []
       },
@@ -1557,7 +1561,8 @@
             "fillOpacity": 12,
             "showPoints": "never",
             "spanNulls": true
-          }
+          },
+          "noValue": "só no Kubernetes"
         },
         "overrides": []
       },

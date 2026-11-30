@@ -81,10 +81,9 @@ if (G) {
   await print("02-grafana-golden-signals.png", dash, { altura: 1080, fullPage: false, aguardar: 10000, grafana: true });
   await print("03-grafana-alertas.png", `${G}/alerting/list?view=list&search=namespace:Alertas`, { aguardar: 6000, grafana: true,
     depois: async (page) => {
-      // expande os grupos para mostrar o estado de cada regra
-      for (const b of await page.locator('button[aria-label*="xpand"], button[data-testid="group-collapse-toggle"]').all()) {
-        await b.click().catch(() => {});
-      }
+      // expande a pasta "Alertas" para mostrar o estado de cada regra
+      await page.getByRole("button", { name: /expand all|expandir tudo/i }).first().click().catch(() => {});
+      await espera(1500);
       await espera(2000);
     } });
   await print("04-grafana-contact-point.png", `${G}/alerting/notifications`, { aguardar: 4000, grafana: true });
