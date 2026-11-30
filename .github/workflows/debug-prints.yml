@@ -9,8 +9,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker run -d -p 3001:3000 grafana/grafana:11.3.1 && sleep 15 && curl -s localhost:3001/login | grep -o '<script[^>]*src="[^"]*"' | head
       - run: |
-          npm install --no-save --no-audit --no-fund playwright@1.52.0
-          npx playwright install --with-deps chromium
           cat > d.mjs <<'JS'
           import { chromium } from "playwright";
           for (const channel of [undefined, "chromium"]) {
@@ -25,4 +23,5 @@ jobs:
             await b.close();
           }
           JS
-          node d.mjs
+          docker run --rm --network host -v "$PWD:/w" -w /w mcr.microsoft.com/playwright:v1.52.0-noble \
+            sh -c "npm install --no-save --no-audit --no-fund playwright@1.52.0 >/dev/null && node d.mjs"
