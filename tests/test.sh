@@ -1,5 +1,5 @@
 #!/bin/sh
-# Testes de integração da calculadora (rodam dentro do container "tests")
+# Testes de integração da calculadora (rodam no container "tests", no CI e no Kubernetes)
 BASE_URL="${BASE_URL:-http://localhost:3000}"
 falhas=0
 
@@ -27,6 +27,12 @@ checa "div por zero dá erro"     "/calc?op=div&a=1&b=0"       '"erro"'
 checa "operação inválida dá erro" "/calc?op=pot&a=2&b=3"      '"erro"'
 checa "2ª chamada vem do cache"  "/calc?op=soma&a=5&b=3"      '"cache":true'
 checa "histórico registrado"     "/historico"                 '"op":"mult"'
+checa "erro simulado (alertas)"  "/simular-erro"              '"erro"'
+checa "/metrics expõe counter"   "/metrics"                   'http_requests_total{method="GET",route="/calc",status="200"'
+checa "/metrics expõe histogram" "/metrics"                   'http_request_duration_seconds_bucket'
+checa "/metrics conta operações" "/metrics"                   'calculadora_operacoes_total{op="soma"'
+checa "/metrics cache hit"       "/metrics"                   'calculadora_cache_consultas_total{resultado="hit"'
+checa "/metrics redis conectado" "/metrics"                   'calculadora_redis_conectado{app="calculadora",version="[^"]*"} 1'
 
 echo
 if [ "$falhas" -eq 0 ]; then

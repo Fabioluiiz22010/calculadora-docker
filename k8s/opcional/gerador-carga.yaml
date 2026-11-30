@@ -1,0 +1,40 @@
+# Gerador de tráfego (opcional) para popular o dashboard e testar alertas.
+#   CARGA=1 ./k8s/deploy.sh                       # aplica junto com o resto
+#   kubectl -n calculadora set env deploy/gerador-carga ERRO_PCT=20   # força alerta de erro
+#   kubectl -n calculadora delete -f k8s/opcional/gerador-carga.yaml  # remove
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gerador-carga
+  namespace: calculadora
+  labels:
+    app: gerador-carga
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gerador-carga
+  template:
+    metadata:
+      labels:
+        app: gerador-carga
+    spec:
+      containers:
+        - name: carga
+          image: curlimages/curl:8.10.1
+          command: ["sh", "/scripts/gerar-carga.sh"]
+          env:
+            - { name: BASE_URL, value: "http://calculadora" }
+            - { name: ERRO_PCT, value: "0" }
+            - { name: LENTO_PCT, value: "0" }
+          resources:
+            requests:
+              memory: "16Mi"
+              cpu: "20m"
+            limits:
+              memory: "64Mi"
+              cpu: "200m"
+          volumeMounts:
+            - { name: script, mountPath: /scripts }
+      volumes:
+        - { name: script, configMap: { name: script-carga } }

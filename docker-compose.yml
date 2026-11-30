@@ -1,10 +1,17 @@
 name: calculadora
 
+# Stack completa: app + Redis + observabilidade (Prometheus, Grafana, exporters)
+#   docker compose up -d --build
+#   docker compose --profile carga up -d        # opcional: gera tráfego para os gráficos
+#
+# Portas no host:
+#   3000 calculadora | 9090 prometheus | 3001 grafana | 8080 cadvisor | 8081 receptor de alertas
+
 services:
-  # Aplicação: a mesma imagem da atividade passada (calculadora:v1)
+  # ---------------------------------------------------------------- aplicação
   calculadora:
-    image: calculadora:v1
-    build: ./calculadora          # se a imagem não existir, o compose constrói
+    image: ghcr.io/fabioluiiz22010/calculadora:latest   # publicada pelo GitHub Actions
+    build: ./calculadora                                # se a imagem não existir, o compose constrói
     container_name: calc
     ports:
       - "3000:3000"
@@ -42,10 +49,134 @@ services:
       timeout: 3s
       retries: 5
 
+  # ---------------------------------------------------------------- exporters
+  # Redis não fala o formato do Prometheus: o exporter traduz
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.62.0
+    container_name: calc-redis-exporter
+    environment:
+      REDIS_ADDR: redis://cache:6379
+    depends_on:
+      cache:
+        condition: service_healthy
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # cAdvisor: métricas de CPU/memória/rede de cada container
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    container_name: calc-cadvisor
+    privileged: true
+    devices:
+      - /dev/kmsg
+    command: ["--docker_only=true", "--housekeeping_interval=10s", "--store_container_labels=false",
+              "--whitelisted_container_labels=com.docker.compose.service"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    networks:
+      - monitoring
+    restart: unless-stopped
+
+  # Node Exporter: métricas do host (CPU, memória, disco)
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: calc-node-exporter
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - monitoring
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- monitoramento
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: calc-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - backend                  # para alcançar a calculadora e o redis-exporter
+      - monitoring
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: calc-grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/calculadora.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro   # datasource, dashboards e alertas como código
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - monitoring
+    restart: unless-stopped
+
+  # Recebe os webhooks de alerta do Grafana e imprime no log
+  #   docker compose logs -f alert-receiver
+  alert-receiver:
+    image: mendhak/http-https-echo:35
+    container_name: calc-alert-receiver
+    environment:
+      HTTP_PORT: 8080
+      LOG_IGNORE_PATH: /health
+    ports:
+      - "8081:8080"
+    networks:
+      - monitoring
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- opcional
+  # Gerador de tráfego para popular os gráficos:
+  #   docker compose --profile carga up -d carga
+  #   ERRO_PCT=20 docker compose --profile carga up -d carga    # força o alerta de taxa de erro
+  carga:
+    image: curlimages/curl:8.10.1
+    container_name: calc-carga
+    profiles: ["carga"]
+    environment:
+      BASE_URL: http://calculadora:3000
+      ERRO_PCT: ${ERRO_PCT:-0}
+      LENTO_PCT: ${LENTO_PCT:-0}
+    volumes:
+      - ./scripts:/scripts:ro
+    entrypoint: ["sh", "/scripts/gerar-carga.sh"]
+    depends_on:
+      calculadora:
+        condition: service_healthy
+    networks:
+      - frontend
+    restart: unless-stopped
+
 networks:
   frontend:                      # rede onde a app recebe as requisições
-  backend:                       # rede interna app <-> redis
+  backend:                       # rede interna app <-> redis <-> prometheus
     internal: true
+  monitoring:                    # prometheus, grafana e exporters
 
 volumes:
   redis-data:                    # dados do Redis sobrevivem a "docker compose down"
+  prometheus-data:
+  grafana-data:

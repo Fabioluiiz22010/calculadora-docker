@@ -1,2 +1,5 @@
 node_modules/
 npm-debug.log
+# gerados pelo pipeline (os prints oficiais ficam em docs/prints/)
+/prints/
+/saidas/

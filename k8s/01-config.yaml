@@ -1,0 +1,26 @@
+# ConfigMap: configuração não sensível da calculadora (vira variáveis de ambiente)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: calculadora
+data:
+  APP_ENV: production
+  PORT: "3000"
+  REDIS_URL: redis://cache:6379
+  CACHE_TTL: "60"
+---
+# Secret: usuário e senha do Grafana. Lembrete: base64 NÃO é criptografia.
+# Troque antes de ir para produção:
+#   kubectl -n monitoring create secret generic grafana-admin \
+#     --from-literal=admin-user=admin --from-literal=admin-password='SENHA_FORTE' \
+#     --dry-run=client -o yaml | kubectl apply -f -
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-admin
+  namespace: monitoring
+type: Opaque
+data:
+  admin-user: YWRtaW4=        # base64 para "admin"
+  admin-password: YWRtaW4=    # base64 para "admin"

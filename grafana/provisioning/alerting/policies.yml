@@ -1,0 +1,16 @@
+apiVersion: 1
+
+# Árvore de roteamento: todos os alertas vão para o webhook.
+# Alertas critical são reenviados com mais frequência.
+policies:
+  - orgId: 1
+    receiver: webhook-calculadora
+    group_by: ['alertname', 'severity']
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 4h
+    routes:
+      - receiver: webhook-calculadora
+        object_matchers:
+          - ['severity', '=', 'critical']
+        repeat_interval: 1h

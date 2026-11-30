@@ -1,0 +1,18 @@
+{
+  "name": "calculadora (Docker + minikube)",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": { "helm": "none" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "20" }
+  },
+  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  "forwardPorts": [3000, 3001, 9090, 8080, 8081],
+  "portsAttributes": {
+    "3000": { "label": "Calculadora" },
+    "3001": { "label": "Grafana" },
+    "9090": { "label": "Prometheus" },
+    "8080": { "label": "cAdvisor" },
+    "8081": { "label": "Receptor de alertas" }
+  }
+}

@@ -1,0 +1,14 @@
+apiVersion: 1
+
+# Compose: http://prometheus:9090 é o nome do serviço.
+# Kubernetes: o Service também se chama "prometheus" no mesmo namespace, então a URL é a mesma.
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    access: proxy
+    editable: false
+    jsonData:
+      timeInterval: 15s

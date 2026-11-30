@@ -1,0 +1,21 @@
+# Ingress: roteamento HTTP por host/caminho (precisa de: minikube addons enable ingress)
+#   echo "$(minikube ip) calculadora.local" | sudo tee -a /etc/hosts
+#   curl "http://calculadora.local/calc?op=soma&a=1&b=2"
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: calculadora
+  namespace: calculadora
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: calculadora.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: calculadora
+                port:
+                  number: 80

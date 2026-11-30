@@ -1,0 +1,101 @@
+# Deployment da calculadora: imagem publicada no GHCR pelo GitHub Actions
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: calculadora
+  namespace: calculadora
+  labels:
+    app: calculadora
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5          # permite "kubectl rollout undo"
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0            # atualização sem downtime
+  selector:
+    matchLabels:
+      app: calculadora
+  template:
+    metadata:
+      labels:
+        app: calculadora
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3000"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000            # usuário "node" da imagem
+      containers:
+        - name: calculadora
+          image: ghcr.io/fabioluiiz22010/calculadora:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: app-config
+          readinessProbe:          # só recebe tráfego quando responde /health
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:           # se travar, o kubelet reinicia (self-healing)
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "100m"
+            limits:
+              memory: "128Mi"
+              cpu: "500m"
+---
+# NodePort: acesso externo para desenvolvimento/teste
+# (no Codespaces use: kubectl -n calculadora port-forward svc/calculadora 3000:80)
+apiVersion: v1
+kind: Service
+metadata:
+  name: calculadora
+  namespace: calculadora
+  labels:
+    app: calculadora
+spec:
+  type: NodePort
+  selector:
+    app: calculadora
+  ports:
+    - name: http
+      port: 80
+      targetPort: 3000
+      nodePort: 30080
+---
+# Escalonamento automático pela CPU (precisa do metrics-server: minikube addons enable metrics-server)
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: calculadora
+  namespace: calculadora
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: calculadora
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

@@ -1,0 +1,38 @@
+# Configuração do Prometheus para o Docker Compose
+# (no Kubernetes a configuração fica em k8s/30-prometheus.yaml e usa service discovery)
+global:
+  scrape_interval: 15s       # frequência de coleta
+  evaluation_interval: 15s   # frequência de avaliação de regras
+  external_labels:
+    environment: compose
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Métricas da aplicação (instrumentada com prom-client)
+  - job_name: calculadora
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['calculadora:3000']
+
+  # Métricas do Redis via exporter
+  - job_name: redis
+    static_configs:
+      - targets: ['redis-exporter:9121']
+
+  # Métricas de todos os containers (CPU, memória, rede)
+  - job_name: cadvisor
+    scrape_interval: 10s
+    static_configs:
+      - targets: ['cadvisor:8080']
+
+  # Métricas do host
+  - job_name: node
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  - job_name: grafana
+    static_configs:
+      - targets: ['grafana:3000']

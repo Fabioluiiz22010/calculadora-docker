@@ -1,9 +1,25 @@
-name: CI
+name: CI/CD
 
+# Pipeline completo:
+#   1. testes         -> sobe app + Redis no Docker Compose e roda tests/test.sh
+#   2. imagem         -> build da imagem Docker e push para o GitHub Container Registry (ghcr.io)
+#   3. kubernetes     -> cria um cluster minikube, faz o deploy de tudo (k8s/deploy.sh),
+#                        testa, gera carga, dispara alertas e tira os prints
+#   4. compose        -> sobe a stack completa (Prometheus, Grafana, exporters) no Docker Compose
+#                        e tira os prints
+#   5. prints         -> salva os prints em docs/prints/ no repositório
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: ["**"]
+    paths-ignore: ["docs/prints/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COMPOSE_TESTE: docker compose -f docker-compose.yml -f docker-compose.test.yml
 
 jobs:
   testes:
@@ -12,17 +28,270 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Validar arquivos compose
-        run: docker compose -f docker-compose.yml -f docker-compose.test.yml config -q
-
-      - name: Subir stack e rodar testes
         run: |
-          docker compose -f docker-compose.yml -f docker-compose.test.yml \
-            up --build --abort-on-container-exit --exit-code-from tests
+          docker compose config -q
+          $COMPOSE_TESTE config -q
+
+      - name: Subir app + Redis e rodar testes
+        run: $COMPOSE_TESTE up --build --abort-on-container-exit --exit-code-from tests calculadora cache tests
 
       - name: Logs em caso de falha
         if: failure()
-        run: docker compose -f docker-compose.yml -f docker-compose.test.yml logs
+        run: $COMPOSE_TESTE logs calculadora cache tests
 
       - name: Derrubar tudo
         if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
+        run: $COMPOSE_TESTE down -v
+
+  imagem:
+    needs: testes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.nome.outputs.image }}
+      tag: ${{ steps.nome.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nome da imagem (GHCR exige minúsculas)
+        id: nome
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "image=ghcr.io/${owner}/calculadora" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login no GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags da imagem
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.nome.outputs.image }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=branch
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build e push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./calculadora
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: APP_VERSION=${{ steps.nome.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  kubernetes:
+    needs: imagem
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.imagem.outputs.image }}:${{ needs.imagem.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Iniciar cluster minikube
+        uses: medyagh/setup-minikube@latest
+        with:
+          driver: docker
+          cpus: 2
+          memory: 6000m
+          addons: metrics-server
+
+      - name: Cluster
+        run: |
+          kubectl get nodes -o wide
+          kubectl cluster-info
+
+      - name: Carregar a imagem do GHCR no cluster
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$IMAGE"
+          docker tag "$IMAGE" "${{ needs.imagem.outputs.image }}:latest"
+          minikube image load "$IMAGE"
+          minikube image load "${{ needs.imagem.outputs.image }}:latest"
+
+      - name: Deploy (k8s/deploy.sh)
+        run: CARGA=1 ./k8s/deploy.sh
+
+      - name: Testes de integração no cluster
+        run: |
+          kubectl -n calculadora port-forward svc/calculadora 3000:80 > /dev/null 2>&1 &
+          sleep 5
+          BASE_URL=http://localhost:3000 sh tests/test.sh
+
+      - name: Rolling update e rollback (como na aula)
+        run: |
+          kubectl -n calculadora rollout history deployment/calculadora
+          kubectl -n calculadora annotate deployment/calculadora kubernetes.io/change-cause="CI ${GITHUB_SHA::7}" --overwrite
+          kubectl -n calculadora set env deployment/calculadora DEPLOY_ID="${GITHUB_RUN_ID}"
+          kubectl -n calculadora rollout status deployment/calculadora --timeout=120s
+          kubectl -n calculadora rollout undo deployment/calculadora
+          kubectl -n calculadora rollout status deployment/calculadora --timeout=120s
+          kubectl -n calculadora rollout history deployment/calculadora
+
+      - name: Forçar erros e lentidão para disparar os alertas
+        run: |
+          kubectl -n calculadora set env deployment/gerador-carga ERRO_PCT=25 LENTO_PCT=15
+          kubectl -n calculadora rollout status deployment/gerador-carga --timeout=60s
+          echo "Aguardando o Grafana avaliar as regras (for: 2m)..."
+          sleep 270
+
+      - name: Saídas do kubectl
+        if: always()
+        run: |
+          mkdir -p saidas
+          {
+            echo '$ kubectl get nodes -o wide'; kubectl get nodes -o wide; echo
+            echo '$ kubectl -n calculadora get deploy,rs,pods,svc,hpa,ingress,pvc -o wide'
+            kubectl -n calculadora get deploy,rs,pods,svc,hpa,ingress,pvc -o wide
+          } > saidas/kubectl-calculadora.txt 2>&1
+          {
+            echo '$ kubectl -n monitoring get deploy,ds,pods,svc -o wide'
+            kubectl -n monitoring get deploy,ds,pods,svc -o wide; echo
+            echo '$ kubectl top pods -A'; kubectl top pods -A 2>&1 || true
+          } > saidas/kubectl-monitoring.txt 2>&1
+          {
+            echo '$ kubectl -n calculadora describe deployment calculadora'
+            kubectl -n calculadora describe deployment calculadora; echo
+            echo '$ kubectl -n calculadora rollout history deployment/calculadora'
+            kubectl -n calculadora rollout history deployment/calculadora
+          } > saidas/kubectl-deployment.txt 2>&1
+          {
+            echo '$ kubectl -n monitoring logs deploy/alert-receiver | grep alertname  (webhooks recebidos do Grafana)'
+            kubectl -n monitoring logs deploy/alert-receiver --tail=2000 \
+              | grep -oE 'alertname[^A-Za-z]+[A-Za-z]+' | sed -E 's/[^A-Za-z]+/ = /' | sort | uniq -c || true
+          } > saidas/alertas-recebidos.txt 2>&1
+          cat saidas/*.txt
+
+      - name: Abrir portas para os prints
+        run: |
+          minikube addons enable dashboard
+          kubectl -n kubernetes-dashboard rollout status deployment/kubernetes-dashboard --timeout=120s || true
+          kubectl -n monitoring port-forward svc/grafana 3001:3000 > /dev/null 2>&1 &
+          kubectl -n monitoring port-forward svc/prometheus 9090:9090 > /dev/null 2>&1 &
+          kubectl proxy --port=8001 > /dev/null 2>&1 &
+          sleep 8
+
+      - name: Tirar os prints
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.49.1
+          npx playwright install --with-deps chromium
+          OUT=prints/kubernetes \
+          GRAFANA_URL=http://localhost:3001 \
+          PROM_URL=http://localhost:9090 \
+          K8S_DASH_URL='http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/http:kubernetes-dashboard:/proxy/#/workloads?namespace=calculadora' \
+          TERMINAIS="saidas/kubectl-calculadora.txt=kubectl - namespace calculadora;saidas/kubectl-monitoring.txt=kubectl - namespace monitoring;saidas/kubectl-deployment.txt=kubectl - deployment calculadora;saidas/alertas-recebidos.txt=Alertas recebidos pelo webhook" \
+          node scripts/prints/capturar.mjs
+
+      - name: Diagnóstico em caso de falha
+        if: failure()
+        run: |
+          kubectl get pods -A
+          kubectl -n calculadora describe pods | tail -80
+          kubectl -n monitoring logs deploy/grafana --tail=100 || true
+          kubectl -n monitoring logs deploy/prometheus --tail=50 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prints-kubernetes
+          path: prints/kubernetes
+          if-no-files-found: ignore
+
+  compose:
+    needs: testes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Subir stack completa (app, Redis, Prometheus, Grafana, exporters)
+        run: |
+          docker compose up -d --build --wait --wait-timeout 180 calculadora cache
+          docker compose up -d
+          ERRO_PCT=25 LENTO_PCT=15 docker compose --profile carga up -d carga
+          docker compose ps
+
+      - name: Conferir alvos do Prometheus
+        run: |
+          sleep 40
+          curl -s localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | "\(.labels.job)\t\(.health)\t\(.lastError)"'
+          # falha se algum alvo não estiver "up"
+          test "$(curl -s localhost:9090/api/v1/targets | jq '[.data.activeTargets[] | select(.health != "up")] | length')" = "0"
+
+      - name: Aguardar os alertas dispararem
+        run: sleep 240
+
+      - name: Saídas do docker compose
+        if: always()
+        run: |
+          mkdir -p saidas
+          { echo '$ docker compose ps'; docker compose ps --format 'table {{.Name}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'; } > saidas/docker-compose-ps.txt
+          { echo '$ docker compose logs alert-receiver | grep alertname  (webhooks recebidos do Grafana)'
+            docker compose logs --no-log-prefix alert-receiver \
+              | grep -oE 'alertname[^A-Za-z]+[A-Za-z]+' | sed -E 's/[^A-Za-z]+/ = /' | sort | uniq -c || true
+          } > saidas/alertas-recebidos.txt
+          cat saidas/*.txt
+
+      - name: Tirar os prints
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.49.1
+          npx playwright install --with-deps chromium
+          OUT=prints/compose \
+          GRAFANA_URL=http://localhost:3001 \
+          PROM_URL=http://localhost:9090 \
+          TERMINAIS="saidas/docker-compose-ps.txt=docker compose ps;saidas/alertas-recebidos.txt=Alertas recebidos pelo webhook" \
+          node scripts/prints/capturar.mjs
+
+      - name: Logs em caso de falha
+        if: failure()
+        run: docker compose logs --tail=60
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prints-compose
+          path: prints/compose
+          if-no-files-found: ignore
+
+      - name: Derrubar tudo
+        if: always()
+        run: docker compose --profile carga down -v
+
+  prints:
+    needs: [kubernetes, compose]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: prints-*
+          path: baixados
+      - name: Salvar prints em docs/prints
+        run: |
+          rm -rf docs/prints && mkdir -p docs/prints
+          cp -r baixados/prints-kubernetes docs/prints/kubernetes
+          cp -r baixados/prints-compose docs/prints/compose
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/prints
+          git diff --cached --quiet && exit 0
+          git commit -m "Prints do pipeline ${GITHUB_SHA::7} [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
