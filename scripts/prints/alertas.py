@@ -28,6 +28,22 @@ try:
 except Exception as e:  # noqa: BLE001
     print("erro consultando o Grafana:", e)
 
+def api(caminho):
+    req = urllib.request.Request(grafana + caminho, headers={"Authorization": "Basic " + token})
+    return json.load(urllib.request.urlopen(req, timeout=15))
+
+
+print()
+print("$ histórico de estados (Grafana /api/annotations?type=alert)")
+try:
+    import datetime
+    for a in sorted(api("/api/annotations?type=alert&limit=100"), key=lambda x: x["time"]):
+        hora = datetime.datetime.fromtimestamp(a["time"] / 1000, datetime.timezone(datetime.timedelta(hours=-3)))
+        nome = a.get("alertName") or a.get("text", "")[:30]
+        print(f"  {hora:%H:%M:%S}  {nome:<20} {a.get('prevState','')} -> {a.get('newState','')}")
+except Exception as e:  # noqa: BLE001
+    print("erro consultando histórico:", e)
+
 texto = sys.stdin.read().replace('\\"', '"')
 alertas = re.findall(r'"status"\s*:\s*"(firing|resolved)"\s*,\s*"labels"\s*:\s*\{\s*"alertname"\s*:\s*"([^"]+)"', texto)
 envios = len(re.findall(r'"receiver"\s*:\s*"', texto))

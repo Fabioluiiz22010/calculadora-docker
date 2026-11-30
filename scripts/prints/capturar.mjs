@@ -17,21 +17,24 @@ const user = process.env.GRAFANA_USER || "admin";
 const pass = process.env.GRAFANA_PASSWORD || "admin";
 fs.mkdirSync(OUT, { recursive: true });
 
-const browser = await chromium.launch();
+// channel "chromium" = Chromium completo (o headless shell não carrega o Grafana por falta de dados de locale)
+const browser = await chromium.launch({ channel: "chromium" });
+const LOCAL = { locale: "pt-BR", timezoneId: "America/Sao_Paulo" };
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Sessão do Grafana: faz login pela tela uma vez e reaproveita os cookies
 let estadoGrafana;
 async function loginGrafana() {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const ctx = await browser.newContext({ ...LOCAL, viewport: { width: 1280, height: 800 } });
   const page = await ctx.newPage();
+  page.on("pageerror", (e) => console.log("  [login] pageerror:", e.message.slice(0, 200)));
   await page.goto(`${G}/login`, { waitUntil: "networkidle", timeout: 60000 });
   await page.fill('input[name="user"]', user);
   await page.fill('input[name="password"]', pass);
   await page.click('button[type="submit"]');
   await espera(4000);
   // senha padrão admin/admin: o Grafana sugere trocar -> "Skip"
-  const pular = page.getByRole("button", { name: /skip/i }).or(page.getByRole("link", { name: /skip/i }));
+  const pular = page.getByRole("button", { name: /skip|pular/i }).or(page.getByRole("link", { name: /skip|pular/i }));
   if (await pular.count()) await pular.first().click().catch(() => {});
   await espera(2000);
   console.log("login Grafana ->", page.url());
@@ -41,6 +44,7 @@ async function loginGrafana() {
 
 async function print(nome, url, { largura = 1920, altura = 1080, fullPage = true, aguardar = 6000, grafana = false, depois } = {}) {
   const ctx = await browser.newContext({
+    ...LOCAL,
     viewport: { width: largura, height: altura },
     deviceScaleFactor: 1,
     colorScheme: "dark",
@@ -65,7 +69,12 @@ async function print(nome, url, { largura = 1920, altura = 1080, fullPage = true
 }
 
 if (G) {
-  await loginGrafana();
+  try {
+    await loginGrafana();
+  } catch (e) {
+    console.error("falha no login do Grafana:", e.message);
+    process.exitCode = 1;
+  }
   const dash = `${G}/d/calculadora/calculadora?orgId=1&from=now-15m&to=now&kiosk`;
   // altura grande para o Grafana renderizar todos os painéis de uma vez (lazy loading)
   await print("01-grafana-dashboard-completo.png", dash, { altura: 2700, aguardar: 12000, grafana: true });

@@ -20,6 +20,9 @@ concurrency:
 
 env:
   COMPOSE_TESTE: docker compose -f docker-compose.yml -f docker-compose.test.yml
+  # Prints rodam na imagem oficial do Playwright (o runner Ubuntu 26.04 ainda não é suportado por ele)
+  PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.52.0-noble
+  PLAYWRIGHT_RUN: npm install --no-save --no-audit --no-fund playwright@1.52.0 > /dev/null && node scripts/prints/capturar.mjs
 
 jobs:
   testes:
@@ -107,7 +110,7 @@ jobs:
         uses: medyagh/setup-minikube@latest
         with:
           driver: docker
-          cpus: 2
+          cpus: 3
           memory: 6000m
           addons: metrics-server
 
@@ -148,7 +151,7 @@ jobs:
           kubectl -n calculadora set env deployment/gerador-carga ERRO_PCT=25 LENTO_PCT=15
           kubectl -n calculadora rollout status deployment/gerador-carga --timeout=60s
           echo "Aguardando o Grafana avaliar as regras (for: 2m)..."
-          sleep 270
+          sleep 300
 
       - name: Abrir portas para os prints
         run: |
@@ -186,14 +189,13 @@ jobs:
 
       - name: Tirar os prints
         run: |
-          npm install --no-save --no-audit --no-fund playwright@1.49.1
-          npx playwright install --with-deps chromium
-          OUT=prints/kubernetes \
-          GRAFANA_URL=http://localhost:3001 \
-          PROM_URL=http://localhost:9090 \
-          K8S_DASH_URL='http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/http:kubernetes-dashboard:/proxy/#/workloads?namespace=calculadora' \
-          TERMINAIS="saidas/kubectl-calculadora.txt=kubectl - namespace calculadora;saidas/kubectl-monitoring.txt=kubectl - namespace monitoring;saidas/kubectl-deployment.txt=kubectl - deployment calculadora;saidas/alertas-recebidos.txt=Alertas recebidos pelo webhook" \
-          node scripts/prints/capturar.mjs
+          docker run --rm --network host -v "$PWD:/w" -w /w \
+            -e OUT=prints/kubernetes \
+            -e GRAFANA_URL=http://localhost:3001 \
+            -e PROM_URL=http://localhost:9090 \
+            -e K8S_DASH_URL='http://localhost:8001/api/v1/namespaces/kubernetes-dashboard/services/http:kubernetes-dashboard:/proxy/#/workloads?namespace=calculadora' \
+            -e TERMINAIS="saidas/kubectl-calculadora.txt=kubectl - namespace calculadora;saidas/kubectl-monitoring.txt=kubectl - namespace monitoring;saidas/kubectl-deployment.txt=kubectl - deployment calculadora;saidas/alertas-recebidos.txt=Alertas no Grafana e notificações recebidas" \
+            "$PLAYWRIGHT_IMAGE" sh -c "$PLAYWRIGHT_RUN"
 
       - name: Diagnóstico em caso de falha
         if: failure()
@@ -245,13 +247,12 @@ jobs:
 
       - name: Tirar os prints
         run: |
-          npm install --no-save --no-audit --no-fund playwright@1.49.1
-          npx playwright install --with-deps chromium
-          OUT=prints/compose \
-          GRAFANA_URL=http://localhost:3001 \
-          PROM_URL=http://localhost:9090 \
-          TERMINAIS="saidas/docker-compose-ps.txt=docker compose ps;saidas/alertas-recebidos.txt=Alertas recebidos pelo webhook" \
-          node scripts/prints/capturar.mjs
+          docker run --rm --network host -v "$PWD:/w" -w /w \
+            -e OUT=prints/compose \
+            -e GRAFANA_URL=http://localhost:3001 \
+            -e PROM_URL=http://localhost:9090 \
+            -e TERMINAIS="saidas/docker-compose-ps.txt=docker compose ps;saidas/alertas-recebidos.txt=Alertas no Grafana e notificações recebidas" \
+            "$PLAYWRIGHT_IMAGE" sh -c "$PLAYWRIGHT_RUN"
 
       - name: Logs em caso de falha
         if: failure()
