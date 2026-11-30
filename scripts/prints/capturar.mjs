@@ -20,14 +20,35 @@ fs.mkdirSync(OUT, { recursive: true });
 const browser = await chromium.launch();
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function print(nome, url, { largura = 1920, altura = 1080, fullPage = true, aguardar = 6000, headers, depois } = {}) {
+// Sessão do Grafana: faz login pela tela uma vez e reaproveita os cookies
+let estadoGrafana;
+async function loginGrafana() {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  await page.goto(`${G}/login`, { waitUntil: "networkidle", timeout: 60000 });
+  await page.fill('input[name="user"]', user);
+  await page.fill('input[name="password"]', pass);
+  await page.click('button[type="submit"]');
+  await espera(4000);
+  // senha padrão admin/admin: o Grafana sugere trocar -> "Skip"
+  const pular = page.getByRole("button", { name: /skip/i }).or(page.getByRole("link", { name: /skip/i }));
+  if (await pular.count()) await pular.first().click().catch(() => {});
+  await espera(2000);
+  console.log("login Grafana ->", page.url());
+  estadoGrafana = await ctx.storageState();
+  await ctx.close();
+}
+
+async function print(nome, url, { largura = 1920, altura = 1080, fullPage = true, aguardar = 6000, grafana = false, depois } = {}) {
   const ctx = await browser.newContext({
     viewport: { width: largura, height: altura },
     deviceScaleFactor: 1,
-    extraHTTPHeaders: headers,
     colorScheme: "dark",
+    storageState: grafana ? estadoGrafana : undefined,
   });
   const page = await ctx.newPage();
+  page.on("console", (m) => m.type() === "error" && console.log(`  [${nome}] console:`, m.text().slice(0, 200)));
+  page.on("pageerror", (e) => console.log(`  [${nome}] pageerror:`, e.message.slice(0, 200)));
   try {
     await page.goto(url, { waitUntil: "networkidle", timeout: 60000 });
     await espera(aguardar);
@@ -44,12 +65,12 @@ async function print(nome, url, { largura = 1920, altura = 1080, fullPage = true
 }
 
 if (G) {
-  const headers = { Authorization: "Basic " + Buffer.from(`${user}:${pass}`).toString("base64") };
+  await loginGrafana();
   const dash = `${G}/d/calculadora/calculadora?orgId=1&from=now-15m&to=now&kiosk`;
   // altura grande para o Grafana renderizar todos os painéis de uma vez (lazy loading)
-  await print("01-grafana-dashboard-completo.png", dash, { altura: 2700, aguardar: 12000, headers });
-  await print("02-grafana-golden-signals.png", dash, { altura: 1080, fullPage: false, aguardar: 10000, headers });
-  await print("03-grafana-alertas.png", `${G}/alerting/list?view=list&search=namespace:Alertas`, { aguardar: 6000, headers,
+  await print("01-grafana-dashboard-completo.png", dash, { altura: 2700, aguardar: 12000, grafana: true });
+  await print("02-grafana-golden-signals.png", dash, { altura: 1080, fullPage: false, aguardar: 10000, grafana: true });
+  await print("03-grafana-alertas.png", `${G}/alerting/list?view=list&search=namespace:Alertas`, { aguardar: 6000, grafana: true,
     depois: async (page) => {
       // expande os grupos para mostrar o estado de cada regra
       for (const b of await page.locator('button[aria-label*="xpand"], button[data-testid="group-collapse-toggle"]').all()) {
@@ -57,7 +78,7 @@ if (G) {
       }
       await espera(2000);
     } });
-  await print("04-grafana-contact-point.png", `${G}/alerting/notifications`, { aguardar: 4000, headers });
+  await print("04-grafana-contact-point.png", `${G}/alerting/notifications`, { aguardar: 4000, grafana: true });
 }
 
 if (P) {

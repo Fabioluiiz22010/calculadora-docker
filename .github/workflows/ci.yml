@@ -150,6 +150,15 @@ jobs:
           echo "Aguardando o Grafana avaliar as regras (for: 2m)..."
           sleep 270
 
+      - name: Abrir portas para os prints
+        run: |
+          minikube addons enable dashboard
+          kubectl -n kubernetes-dashboard rollout status deployment/kubernetes-dashboard --timeout=120s || true
+          kubectl -n monitoring port-forward svc/grafana 3001:3000 > /dev/null 2>&1 &
+          kubectl -n monitoring port-forward svc/prometheus 9090:9090 > /dev/null 2>&1 &
+          kubectl proxy --port=8001 > /dev/null 2>&1 &
+          sleep 8
+
       - name: Saídas do kubectl
         if: always()
         run: |
@@ -170,21 +179,10 @@ jobs:
             echo '$ kubectl -n calculadora rollout history deployment/calculadora'
             kubectl -n calculadora rollout history deployment/calculadora
           } > saidas/kubectl-deployment.txt 2>&1
-          {
-            echo '$ kubectl -n monitoring logs deploy/alert-receiver | grep alertname  (webhooks recebidos do Grafana)'
-            kubectl -n monitoring logs deploy/alert-receiver --tail=2000 \
-              | grep -oE 'alertname[^A-Za-z]+[A-Za-z]+' | sed -E 's/[^A-Za-z]+/ = /' | sort | uniq -c || true
-          } > saidas/alertas-recebidos.txt 2>&1
+          kubectl -n monitoring logs deploy/alert-receiver --tail=5000 \
+            | python3 scripts/prints/alertas.py http://localhost:3001 > saidas/alertas-recebidos.txt 2>&1
+          echo '--- avisos/erros do Grafana'; kubectl -n monitoring logs deploy/grafana | grep -iE 'level=(error|warn)' | tail -30 || true
           cat saidas/*.txt
-
-      - name: Abrir portas para os prints
-        run: |
-          minikube addons enable dashboard
-          kubectl -n kubernetes-dashboard rollout status deployment/kubernetes-dashboard --timeout=120s || true
-          kubectl -n monitoring port-forward svc/grafana 3001:3000 > /dev/null 2>&1 &
-          kubectl -n monitoring port-forward svc/prometheus 9090:9090 > /dev/null 2>&1 &
-          kubectl proxy --port=8001 > /dev/null 2>&1 &
-          sleep 8
 
       - name: Tirar os prints
         run: |
@@ -240,10 +238,9 @@ jobs:
         run: |
           mkdir -p saidas
           { echo '$ docker compose ps'; docker compose ps --format 'table {{.Name}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'; } > saidas/docker-compose-ps.txt
-          { echo '$ docker compose logs alert-receiver | grep alertname  (webhooks recebidos do Grafana)'
-            docker compose logs --no-log-prefix alert-receiver \
-              | grep -oE 'alertname[^A-Za-z]+[A-Za-z]+' | sed -E 's/[^A-Za-z]+/ = /' | sort | uniq -c || true
-          } > saidas/alertas-recebidos.txt
+          docker compose logs --no-log-prefix alert-receiver \
+            | python3 scripts/prints/alertas.py http://localhost:3001 > saidas/alertas-recebidos.txt 2>&1
+          echo '--- avisos/erros do Grafana'; docker compose logs --no-log-prefix grafana | grep -iE 'level=(error|warn)' | tail -30 || true
           cat saidas/*.txt
 
       - name: Tirar os prints
