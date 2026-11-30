@@ -6,7 +6,8 @@ jobs:
   d:
     runs-on: ubuntu-latest
     steps:
-      - run: |
+      - shell: bash
+        run: |
           docker run -d --name teste-app redis:7-alpine
           testa() {
             docker rm -f cadv >/dev/null 2>&1 || true
@@ -14,7 +15,7 @@ jobs:
               -v /:/rootfs:ro -v /var/run:/var/run:ro -v /sys:/sys:ro -v /var/lib/docker/:/var/lib/docker:ro -v /dev/disk/:/dev/disk:ro \
               "$1" --docker_only=true --housekeeping_interval=10s >/dev/null 2>&1 || { echo "RESULT $1 $2: imagem não existe"; return; }
             sleep 20
-            n=$(curl -s localhost:8080/metrics | grep '^container_memory_working_set_bytes' | grep -c 'name="teste-app"')
+            n=$(curl -s localhost:8080/metrics | grep '^container_memory_working_set_bytes' | grep -c 'name="teste-app"' || true)
             echo "RESULT $1 $2: teste-app=$n"
           }
           for v in v0.52.1 v0.53.0 v0.54.0 v0.54.1 v0.55.0 v0.56.0; do testa gcr.io/cadvisor/cadvisor:$v snapshotter; done
