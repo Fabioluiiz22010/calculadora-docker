@@ -1,0 +1,28 @@
+name: debug-prints
+on:
+  push:
+    branches: [debug-prints]
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run -d -p 3001:3000 grafana/grafana:11.3.1 && sleep 15 && curl -s localhost:3001/login | grep -o '<script[^>]*src="[^"]*"' | head
+      - run: |
+          npm install --no-save --no-audit --no-fund playwright@1.52.0
+          npx playwright install --with-deps chromium
+          cat > d.mjs <<'JS'
+          import { chromium } from "playwright";
+          for (const channel of [undefined, "chromium"]) {
+            const b = await chromium.launch(channel ? { channel } : {});
+            const p = await b.newPage();
+            p.on("console", (m) => console.log(channel, "console", m.type(), m.text().slice(0, 300)));
+            p.on("pageerror", (e) => console.log(channel, "pageerror", e.message.slice(0, 300)));
+            p.on("requestfailed", (r) => console.log(channel, "reqfail", r.url(), r.failure()?.errorText));
+            await p.goto("http://localhost:3001/login", { waitUntil: "load" });
+            await p.waitForTimeout(8000);
+            console.log(channel, "has user input:", await p.locator('input[name="user"]').count(), "version", b.version());
+            await b.close();
+          }
+          JS
+          node d.mjs
