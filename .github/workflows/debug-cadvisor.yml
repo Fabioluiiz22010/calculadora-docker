@@ -1,0 +1,25 @@
+name: debug-cadvisor
+on:
+  push:
+    branches: [debug-cadvisor]
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          docker version --format '{{.Server.Version}}'; docker info --format '{{.Driver}} {{.DriverStatus}}'
+          docker run -d --name teste-app redis:7-alpine
+          docker run -d --name cadv -p 8080:8080 --privileged --device /dev/kmsg \
+            -v /:/rootfs:ro -v /var/run:/var/run:ro -v /sys:/sys:ro -v /var/lib/docker/:/var/lib/docker:ro -v /dev/disk/:/dev/disk:ro \
+            gcr.io/cadvisor/cadvisor:v0.52.1 --docker_only=true --housekeeping_interval=10s
+          sleep 25
+          echo "== docker_only=true"; curl -s localhost:8080/metrics | grep '^container_memory_working_set_bytes' | cut -c1-250 | head -8
+          docker logs cadv 2>&1 | grep -iE "error|fail|factory|regist" | head -15
+          docker rm -f cadv
+          docker run -d --name cadv2 -p 8080:8080 --privileged --device /dev/kmsg \
+            -v /:/rootfs:ro -v /var/run:/var/run:ro -v /sys:/sys:ro -v /var/lib/docker/:/var/lib/docker:ro -v /dev/disk/:/dev/disk:ro \
+            -v /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro \
+            gcr.io/cadvisor/cadvisor:v0.52.1 --housekeeping_interval=10s --containerd=/run/containerd/containerd.sock --containerd-namespace=moby
+          sleep 25
+          echo "== containerd moby"; curl -s localhost:8080/metrics | grep '^container_memory_working_set_bytes' | grep -v 'id="/"' | cut -c1-300 | head -12
+          docker logs cadv2 2>&1 | grep -iE "error|fail|factory|regist" | head -15
